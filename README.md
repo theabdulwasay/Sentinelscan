@@ -200,3 +200,6 @@ CI runs the test suite and `flake8` across Python 3.9–3.12 on every push (see 
 ## License
 
 MIT — see [LICENSE](LICENSE). SentinelScan is provided for authorized security testing and educational use; see [SECURITY.md](SECURITY.md) for the acceptable-use policy.
+
+<img width="1856" height="876" alt="image" src="https://github.com/user-attachments/assets/bba5e077-557d-40fd-ad1c-6c53fc049cf1" />
+
