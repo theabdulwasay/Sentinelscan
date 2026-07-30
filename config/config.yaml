@@ -1,0 +1,28 @@
+# SentinelScan default configuration
+# Values here are used as defaults; CLI flags always override these.
+
+scan:
+  ports: "1-1024"
+  timeout: 1.0
+  threads: 100
+  rate_limit_per_sec: null   # e.g. 50 to cap connection attempts/sec
+
+http:
+  scheme: "https"
+  request_timeout: 5.0
+  verify_tls: true
+
+tls:
+  port: 443
+
+subdomains:
+  max_workers: 50
+  wordlist: "sentinelscan/wordlists/common_dirs.txt"  # override with a dedicated subdomain list
+
+directories:
+  max_workers: 20
+  delay_seconds: 0.0
+  wordlist: "sentinelscan/wordlists/common_dirs.txt"
+
+report:
+  output_prefix: "sentinelscan_report"

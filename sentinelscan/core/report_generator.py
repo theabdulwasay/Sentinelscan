@@ -1,0 +1,227 @@
+"""
+Report Generator
+==================
+
+Aggregates results from all scan modules into a single findings
+object, then renders it as JSON (machine-readable, for CI pipelines
+or ticketing integration) and as a styled, self-contained HTML report
+(for handing to a client or engineering team).
+"""
+
+import json
+from dataclasses import asdict, is_dataclass
+from datetime import datetime
+from pathlib import Path
+from typing import Any, Dict
+
+from sentinelscan.utils.logger import get_logger
+
+logger = get_logger("core.report_generator")
+
+SEVERITY_ORDER = {"high": 0, "medium": 1, "low": 2, "info": 3}
+SEVERITY_COLOR = {
+    "high": "#dc2626",
+    "medium": "#d97706",
+    "low": "#2563eb",
+    "info": "#6b7280",
+}
+
+
+def _to_serializable(obj: Any) -> Any:
+    if is_dataclass(obj):
+        return asdict(obj)
+    if isinstance(obj, list):
+        return [_to_serializable(i) for i in obj]
+    if isinstance(obj, dict):
+        return {k: _to_serializable(v) for k, v in obj.items()}
+    return obj
+
+
+class ReportGenerator:
+    def __init__(self, target: str):
+        self.target = target
+        self.generated_at = datetime.utcnow().isoformat() + "Z"
+        self.sections: Dict[str, Any] = {}
+
+    def add_section(self, name: str, data: Any) -> None:
+        self.sections[name] = _to_serializable(data)
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "tool": "SentinelScan",
+            "target": self.target,
+            "generated_at": self.generated_at,
+            "sections": self.sections,
+        }
+
+    def save_json(self, path: str) -> None:
+        Path(path).parent.mkdir(parents=True, exist_ok=True)
+        with open(path, "w") as f:
+            json.dump(self.to_dict(), f, indent=2, default=str)
+        logger.info(f"JSON report written to {path}")
+
+    def save_html(self, path: str) -> None:
+        Path(path).parent.mkdir(parents=True, exist_ok=True)
+        html = self._render_html()
+        with open(path, "w") as f:
+            f.write(html)
+        logger.info(f"HTML report written to {path}")
+
+    # -- HTML rendering -----------------------------------------------
+
+    def _render_html(self) -> str:
+        body_sections = []
+
+        # Open ports
+        if "port_scan" in self.sections:
+            body_sections.append(self._render_ports(self.sections["port_scan"]))
+
+        # HTTP headers
+        if "http_headers" in self.sections:
+            body_sections.append(self._render_headers(self.sections["http_headers"]))
+
+        # TLS
+        if "tls" in self.sections:
+            body_sections.append(self._render_tls(self.sections["tls"]))
+
+        # Subdomains
+        if "subdomains" in self.sections:
+            body_sections.append(self._render_subdomains(self.sections["subdomains"]))
+
+        # Directory discovery
+        if "directories" in self.sections:
+            body_sections.append(self._render_directories(self.sections["directories"]))
+
+        return f"""<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>SentinelScan Report — {self.target}</title>
+<style>
+  :root {{
+    --bg: #0b1120; --panel: #111827; --border: #1f2937;
+    --text: #e5e7eb; --muted: #9ca3af; --accent: #22d3ee;
+  }}
+  * {{ box-sizing: border-box; }}
+  body {{
+    margin: 0; background: var(--bg); color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    line-height: 1.5;
+  }}
+  header {{
+    padding: 32px 40px; border-bottom: 1px solid var(--border);
+    background: linear-gradient(135deg, #0b1120 0%, #111827 100%);
+  }}
+  header h1 {{ margin: 0 0 4px 0; font-size: 24px; color: var(--accent); }}
+  header p {{ margin: 2px 0; color: var(--muted); font-size: 14px; }}
+  main {{ padding: 24px 40px 60px; max-width: 1000px; margin: 0 auto; }}
+  section.panel {{
+    background: var(--panel); border: 1px solid var(--border);
+    border-radius: 10px; padding: 20px 24px; margin-bottom: 20px;
+  }}
+  section.panel h2 {{
+    margin-top: 0; font-size: 16px; text-transform: uppercase;
+    letter-spacing: 0.06em; color: var(--accent);
+    border-bottom: 1px solid var(--border); padding-bottom: 10px;
+  }}
+  table {{ width: 100%; border-collapse: collapse; font-size: 13px; }}
+  th, td {{ text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--border); }}
+  th {{ color: var(--muted); font-weight: 600; }}
+  .badge {{
+    display: inline-block; padding: 2px 8px; border-radius: 999px;
+    font-size: 11px; font-weight: 700; text-transform: uppercase; color: #fff;
+  }}
+  .empty {{ color: var(--muted); font-style: italic; font-size: 13px; }}
+  footer {{ text-align: center; color: var(--muted); font-size: 12px; padding: 20px; }}
+</style>
+</head>
+<body>
+<header>
+  <h1>SentinelScan Security Report</h1>
+  <p>Target: <strong>{self.target}</strong></p>
+  <p>Generated: {self.generated_at}</p>
+</header>
+<main>
+{''.join(body_sections)}
+</main>
+<footer>Generated by SentinelScan — for authorized security testing only.</footer>
+</body>
+</html>"""
+
+    @staticmethod
+    def _render_ports(data) -> str:
+        rows = data.get("open_ports", [])
+        if not rows:
+            body = '<p class="empty">No open ports detected.</p>'
+        else:
+            trs = "".join(
+                f"<tr><td>{r['port']}</td><td>{r['service']}</td>"
+                f"<td>{r['state']}</td><td>{r.get('latency_ms', '-')}</td></tr>"
+                for r in rows
+            )
+            body = f"""<table><thead><tr><th>Port</th><th>Service</th>
+            <th>State</th><th>Latency (ms)</th></tr></thead><tbody>{trs}</tbody></table>"""
+        return (
+            f'<section class="panel"><h2>Open Ports ({len(rows)})</h2>{body}</section>'
+        )
+
+    @staticmethod
+    def _render_headers(data) -> str:
+        findings = data.get("findings", [])
+        if not findings:
+            return ""
+        trs = ""
+        for f in sorted(findings, key=lambda x: SEVERITY_ORDER.get(x["severity"], 9)):
+            color = SEVERITY_COLOR.get(f["severity"], "#6b7280")
+            trs += (
+                f"<tr><td>{f['header']}</td>"
+                f"<td><span class='badge' style='background:{color}'>{f['severity']}</span></td>"
+                f"<td>{f['status']}</td><td>{f['detail']}</td></tr>"
+            )
+        body = f"""<table><thead><tr><th>Header</th><th>Severity</th>
+        <th>Status</th><th>Detail</th></tr></thead><tbody>{trs}</tbody></table>"""
+        return f'<section class="panel"><h2>HTTP Security Headers</h2>{body}</section>'
+
+    @staticmethod
+    def _render_tls(data) -> str:
+        if data.get("error"):
+            body = f"<p class='empty'>TLS check failed: {data['error']}</p>"
+        else:
+            body = f"""<table><tbody>
+            <tr><th>Protocol</th><td>{data.get('protocol')}</td></tr>
+            <tr><th>Cipher</th><td>{data.get('cipher')}</td></tr>
+            <tr><th>Subject</th><td>{data.get('subject')}</td></tr>
+            <tr><th>Issuer</th><td>{data.get('issuer')}</td></tr>
+            <tr><th>Expires</th><td>{data.get('not_after')} ({data.get('days_until_expiry')} days left)</td></tr>
+            <tr><th>Deprecated protocol?</th><td>{data.get('protocol_is_deprecated')}</td></tr>
+            </tbody></table>"""
+        return (
+            f'<section class="panel"><h2>TLS / SSL Configuration</h2>{body}</section>'
+        )
+
+    @staticmethod
+    def _render_subdomains(data) -> str:
+        if not data:
+            body = '<p class="empty">No subdomains discovered.</p>'
+        else:
+            trs = "".join(
+                f"<tr><td>{d['subdomain']}</td><td>{', '.join(d['ip_addresses'])}</td></tr>"
+                for d in data
+            )
+            body = f"<table><thead><tr><th>Subdomain</th><th>IP Addresses</th></tr></thead><tbody>{trs}</tbody></table>"
+        return (
+            f'<section class="panel"><h2>Subdomains ({len(data)})</h2>{body}</section>'
+        )
+
+    @staticmethod
+    def _render_directories(data) -> str:
+        if not data:
+            body = '<p class="empty">No accessible paths discovered.</p>'
+        else:
+            trs = "".join(
+                f"<tr><td>{d['path']}</td><td>{d['status_code']}</td><td>{d.get('content_length', '-')}</td></tr>"
+                for d in data
+            )
+            body = f"""<table><thead><tr><th>Path</th><th>Status</th>
+            <th>Length</th></tr></thead><tbody>{trs}</tbody></table>"""
+        return f'<section class="panel"><h2>Discovered Paths ({len(data)})</h2>{body}</section>'
